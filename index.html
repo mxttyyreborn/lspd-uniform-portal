@@ -244,35 +244,56 @@ function renderFemaleImportPreview(){
   const plan=planFemaleImport(pending.parsed,state,pending.fillPhotos,pending.cleanup);
   const label=x=>`${rankMetaById(x.rankId)} — ${x.name}`;
   const rows=plan.rows.map(x=>`<tr><td>${esc(label(x))}</td><td>${esc(x.status)}${x.components?`<details><summary>Component numbers</summary>${Object.entries(x.components).map(([k,v])=>`<div>${esc(k)}: ${esc(v.join(' - '))}</div>`).join('')}</details>`:''}</td><td>${x.front&&x.back?'2':x.front||x.back?'1':'0'}/2</td></tr>`).join('');
-  const cleanup=plan.removable.length?`<div class="field"><label><input type="checkbox" id="female-cleanup" ${pending.cleanup?'checked':''} style="width:auto"> Remove ${plan.removable.length} verified previous untagged imports</label><p>Only matching names and component values with empty notes, customisations and photo fields qualify. Cadet and Solo Cadet never qualify.</p><ul style="margin-left:20px;color:var(--muted)">${plan.removable.map(x=>`<li>${esc(label(x))}</li>`).join('')}</ul></div>`:'';
+  const cleanup=plan.removable.length?`<div class="field" style="border:1px solid var(--line);padding:12px;border-radius:8px"><label><input type="checkbox" id="female-cleanup" ${pending.cleanup?'checked':''} style="width:auto"> Remove ${plan.removable.length} verified previous untagged imports</label><p>Only matching names and component values with empty notes, customisations and photo fields qualify. Cadet and Solo Cadet never qualify. Review the exact entries below; checking this box and pressing the clearly labelled removal button authorises their removal.</p><ul style="margin-left:20px;color:var(--muted)">${plan.removable.map(x=>`<li>${esc(label(x))}</li>`).join('')}</ul></div>`:'';
   const protectedList=plan.protectedUntagged.length?`<p>These untagged existing entries have changes or ambiguous names and will not be removed: ${esc(plan.protectedUntagged.map(label).join('; '))}.</p>`:'';
   const changed=plan.added+plan.filled+plan.removed;
+  const canReview=!!plan.removable.length&&!pending.cleanup;
+  const buttonText=plan.removed?(plan.added+plan.filled?`Save changes and remove ${plan.removed} accidental outfits`:`Remove ${plan.removed} accidental outfits`):changed?'Save previewed changes':canReview?`Review removal of ${plan.removable.length} accidental outfits`:'No changes to apply';
+  const guidance=plan.removed?`This will remove only the ${plan.removed} listed outfits. Export a backup first if you have not already done so.`:canReview?'The old untagged outfits are not selected for removal. Tick the removal checkbox above or press the review button.':changed?'Review the changes above, then save.':'All tagged outfits are already up to date. No verified accidental outfits are selected for removal.';
   const body=`<p><strong>${pending.parsed.tagged.length} tagged entries</strong> · ${pending.parsed.ignored} untagged sections ignored${pending.parsed.duplicateCount?' · '+pending.parsed.duplicateCount+' duplicate tagged entries skipped':''}. Existing component numbers, notes and non-empty photo fields will not be overwritten.</p>
+  ${cleanup}${protectedList}
   <div class="field"><label><input type="checkbox" id="female-fill-photos" ${pending.fillPhotos?'checked':''} style="width:auto"> Fill empty photo fields for existing tagged outfits whose numbers match</label></div>
   <div class="table-wrap"><table class="component-table"><thead><tr><th>Rank / outfit</th><th>Action</th><th>Photos</th></tr></thead><tbody>${rows}</tbody></table></div>
-  ${cleanup}${protectedList}<p style="margin-top:12px"><strong>${plan.added} new · ${plan.filled} photo-filled · ${plan.preserved} unchanged · ${plan.removed} removed</strong></p>`;
-  const actions=`<button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" data-action="apply-female-import" ${changed?'':'disabled'}>${icon('check')} Apply previewed changes</button>`;
-  openModal('Import female outfit numbers and photos',body,actions,true);
+  <p style="margin-top:12px"><strong>${plan.added} new · ${plan.filled} photo-filled · ${plan.preserved} unchanged · ${plan.removed} removed</strong></p>`;
+  const actions=`<div id="female-import-status" role="status" aria-live="polite" style="flex-basis:100%;font-size:13px;color:var(--muted)">${esc(guidance)}</div><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="button" class="btn primary${plan.removed?' danger':''}" data-action="apply-female-import" ${changed||canReview?'':'disabled'}>${icon('check')} ${esc(buttonText)}</button>`;
+  openModal('Import female outfit numbers and photos — cleanup fix',body,actions,true);
+}
+function femaleImportStatus(message,error=false){
+  const status=$('#female-import-status');
+  if(status){status.textContent=message;status.style.color=error?'#f5abab':'var(--muted)';status.setAttribute('role',error?'alert':'status');}
+  else toast(message);
 }
 async function applyFemaleImport(){
-  if(!admin||!pendingFemaleImport||saveBusy)return;
+  if(saveBusy)return;
+  if(!pendingFemaleImport){femaleImportStatus('This preview is no longer active. Close it and reopen the importer.',true);return;}
+  if(!admin||!sessionToken||!cloudReady){femaleImportStatus('Your administrator session is no longer active. Close this dialog, sign in again and reopen the importer.',true);return;}
   const pending=pendingFemaleImport;
-  if(pending.stateRef!==state||pending.version!==cloudVersion){pendingFemaleImport=null;closeModal();toast('Catalogue changed. Reopen the importer and review a fresh preview.');return;}
+  if(pending.stateRef!==state||pending.version!==cloudVersion){femaleImportStatus('Catalogue changed. Close this dialog, refresh the catalogue and reopen the importer to review the latest entries.',true);return;}
+  let plan;
+  try{plan=planFemaleImport(pending.parsed,state,pending.fillPhotos,pending.cleanup);}catch(e){femaleImportStatus(e.message,true);return;}
+  if(!plan.added&&!plan.filled&&!plan.removed){
+    if(plan.removable.length&&!pending.cleanup){pending.cleanup=true;renderFemaleImportPreview();femaleImportStatus('Review the listed outfits. Nothing has been removed yet. Press the removal button to save the selected cleanup.');return;}
+    femaleImportStatus('No changes to apply.');return;
+  }
+  // The review checkbox and specifically labelled removal button are the
+  // explicit confirmation. Do not use window.confirm(), which may be suppressed.
   saveBusy=true;
-  const btn=$('[data-action="apply-female-import"]');if(btn)btn.disabled=true;
+  const btn=$('[data-action="apply-female-import"]');if(btn){btn.disabled=true;btn.textContent='Saving…';}
   for(const control of ['#female-fill-photos','#female-cleanup'])if($(control))$(control).disabled=true;
+  femaleImportStatus(plan.newPhotoPaths.length?'Checking photographs before saving…':'Saving the reviewed changes to the shared catalogue…');
   try{
-    const plan=planFemaleImport(pending.parsed,state,pending.fillPhotos,pending.cleanup);
-    if(!plan.added&&!plan.filled&&!plan.removed)throw Error('No changes to apply.');
-    if(plan.removed&&!confirm(`Remove the ${plan.removed} explicitly listed, unchanged accidental untagged outfits? Cadet and Solo Cadet are protected. This cannot be undone without a backup.`)){
-      saveBusy=false;renderFemaleImportPreview();return;
+    // Check deployed assets before recording any new photo paths.
+    if(plan.newPhotoPaths.length){
+      await Promise.all(plan.newPhotoPaths.map(async path=>{const image=new Image();image.src=path;try{await image.decode()}catch{throw Error('Photo missing or unreadable: '+path+'. Deploy the supplied images folder before importing.')}if(!image.naturalWidth)throw Error('Photo could not be loaded: '+path);}));
+      femaleImportStatus('Saving the reviewed changes to the shared catalogue…');
     }
-    // Check deployed assets before recording their paths in the database.
-    await Promise.all(plan.newPhotoPaths.map(async path=>{const image=new Image();image.src=path;try{await image.decode()}catch{throw Error('Photo missing or unreadable: '+path+'. Deploy the supplied images folder before importing.')}if(!image.naturalWidth)throw Error('Photo could not be loaded: '+path);}));
     await persist(plan.next);
     pendingFemaleImport=null;saveBusy=false;closeModal();render();
     toast(`Added ${plan.added}, filled photos on ${plan.filled}, preserved ${plan.preserved}, removed ${plan.removed}.`);
-  }catch(e){saveBusy=false;renderFemaleImportPreview();toast(e.message);}
+  }catch(e){
+    saveBusy=false;renderFemaleImportPreview();
+    femaleImportStatus('Changes not confirmed: '+(e?.message||'Unknown save error')+'. Refresh the catalogue and review the latest entries before retrying if the connection was interrupted.',true);
+  }
 }
 function adminPanel(){if(publicOnly)return;if(!cloudReady){openModal('Administrator access',`<p>${esc(cloudStatus)}</p><p>Configure Supabase in config.js and retry the connection. Offline editing is disabled in V3.</p>`,`<button class="btn" data-action="close-modal">Close</button><button class="btn primary" data-action="refresh-cloud">Retry connection</button>`);return}if(!admin){openModal('Administrator access',`<p>Enter your private master password to manage the shared uniform catalogue. No email address is required.</p><form id="login-form"><div class="field"><label for="password">Master password</label><input id="password" type="password" maxlength="256" autocomplete="current-password" required autofocus></div><div id="login-error" class="error" role="alert"></div><button class="btn primary" type="submit">${icon('lock')} Sign in</button></form>`);return}openModal('Catalogue administration',`<p>Signed in with the master password. Changes are shared online immediately after saving.</p><div class="admin-options">${!cloudPublished?`<button class="admin-option" data-action="publish-initial">${icon('globe')}<span class="admin-option-text"><strong>Publish initial catalogue</strong><span>Save all bundled uniforms and photographs online.</span></span>${icon('chevron')}</button>`:''}${rankId?`<button class="admin-option" data-action="edit-uniform">${icon('edit')}<span class="admin-option-text"><strong>Edit current uniform</strong><span>Update ${activeGender} images, drawable and texture values.</span></span>${icon('chevron')}</button>`:''}${rankId?`<button class="admin-option" data-action="add-uniform">${icon('plus')}<span class="admin-option-text"><strong>Add ${activeGender} uniform style</strong><span>Create another style for this rank, such as Jacket.</span></span>${icon('chevron')}</button>`:''}<button class="admin-option" data-action="import-female-numbers">${icon('upload')}<span class="admin-option-text"><strong>Import female outfit numbers</strong><span>Import only exact (PHOTOS) sections, with bundled photo pairs and a review before saving.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="cleanup-female-imports">${icon('trash')}<span class="admin-option-text"><strong>Remove accidental female imports</strong><span>Legacy reset: remove every other female outfit. Prefer the targeted cleanup in the importer preview.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="backup">${icon('download')}<span class="admin-option-text"><strong>Export catalogue backup</strong><span>JSON containing all images and component values.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="import">${icon('upload')}<span class="admin-option-text"><strong>Import catalogue backup</strong><span>Replace the shared catalogue with a saved JSON file.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="publish">${icon('globe')}<span class="admin-option-text"><strong>Export read-only website</strong><span>Standalone snapshot, without admin access.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="exit-edit">${icon('logout')}<span class="admin-option-text"><strong>Sign out</strong><span>End this administrator session.</span></span>${icon('chevron')}</button></div><input id="backup-input" class="file-input" type="file" accept="application/json,.json"><input id="female-numbers-input" class="file-input" type="file" accept=".txt,text/plain">`)}
 function editorInputs(ref){return `<table class="editor-table"><thead><tr><th>Component</th><th>Drawable</th><th>Texture</th></tr></thead><tbody>${Object.entries(ref.components).map(([c,v])=>`<tr><td>${esc(c)}</td>${v.map((n,j)=>`<td><input class="input" data-component="${esc(c)}" data-col="${j}" inputmode="numeric" pattern="[0-9]{0,6}" maxlength="6" aria-label="${esc(c)} ${j?'texture':'drawable'}" placeholder="—" value="${esc(n)}"></td>`).join('')}</tr>`).join('')}</tbody></table>`}
