@@ -84,46 +84,197 @@ function download(name,body,type){let url=URL.createObjectURL(new Blob([body],{t
 function openLightbox(){const u=currentUniform(),m=$('#lightbox');m.classList.remove('zoomed');m.innerHTML=`<div class="lightbox-head"><div><h2>${activeGender==='female'?'Female':'Male'} · ${esc(rankMeta()[1])} · ${esc(u.name)}</h2><p>Front &amp; back uniform preview</p></div><div style="display:flex;gap:6px"><button class="btn icon-only" data-action="zoom" aria-label="Toggle larger preview" title="Toggle larger preview" aria-pressed="false">${icon('expand')}</button><button class="btn icon-only" data-action="close-lightbox" aria-label="Close preview" autofocus>${icon('close')}</button></div></div><div class="lightbox-body">${pair(u)}</div><div class="lightbox-foot"><span>Images are displayed together without cropping.</span><button class="btn ghost" data-action="close-lightbox">Close preview</button></div>`;m.showModal();document.body.style.overflow='hidden'}
 $('#lightbox').addEventListener('close',()=>{document.body.style.overflow='';$('#lightbox').classList.remove('zoomed')});$('#lightbox').addEventListener('click',e=>{if(e.target===$('#lightbox')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close()}});
 function openModal(title,body,actions='',editor=false){let m=$('#modal');m.classList.toggle('editor',editor);m.innerHTML=`<header class="modal-header"><h2>${esc(title)}</h2><button class="btn icon-only ghost" data-action="close-modal" aria-label="Close dialog">${icon('close')}</button></header><div class="modal-body">${body}</div>${actions?`<div class="modal-actions">${actions}</div>`:''}`;if(!m.open)m.showModal();document.body.style.overflow='hidden'}
-$('#modal').addEventListener('close',()=>{document.body.style.overflow='';draft=null;editKind=null;creatingUniform=false;saveBusy=false});$('#modal').addEventListener('cancel',e=>{if(saveBusy)e.preventDefault()});
+$('#modal').addEventListener('close',()=>{document.body.style.overflow='';draft=null;editKind=null;creatingUniform=false;saveBusy=false;pendingFemaleImport=null});$('#modal').addEventListener('cancel',e=>{if(saveBusy)e.preventDefault()});
 function closeModal(){if(!saveBusy)$('#modal').close()}
 function titleCaseUniform(s){return s.toLowerCase().replace(/\b(ls|ss)\b/gi,m=>m.toUpperCase()).replace(/\b[a-z]/g,m=>m.toUpperCase())}
-function parseFemaleOutfitText(source){
-  const componentNames={'Top':'Tops','Tops':'Tops','Undershirt':'Undershirt','Arms':'Arms','Gloves':'Gloves','Decals':'Decals (Insignia)','Vests':'Vests','Bags':'Bags','Pants':'Pants','Shoes':'Shoes','Neckwear':'Neckwear'};
-  const sections=[];let current=null;
-  for(const raw of source.replace(/\r/g,'').split('\n')){
-    const line=raw.trim();if(!line)continue;
-    const heading=line.match(/^([A-Z][A-Z0-9 +\-]+):(?:\s*(\(PHOTOS\)))?$/i);
-    if(heading){current={heading:heading[1].trim().toUpperCase(),hasPhotos:!!heading[2],values:{}};sections.push(current);continue;}
-    const value=line.match(/^([^:]+):\s*(\d+)\s*-\s*(\d+)$/);
-    if(value&&current){const key=componentNames[value[1].trim()];if(key)current.values[key]=[value[2],value[3]];}
+// Only these exact, photographed source headings have bundled female photo pairs.
+// No photograph is used as evidence that an untagged section should be imported.
+const FEMALE_PHOTO_STEMS=Object.freeze({
+  'CADET+SOLO CADET':'female_cadet',
+  'OFFICER':'female_officer',
+  'SENIOR OFFICER SS BLACK':'female_senior_ss_black',
+  'SENIOR OFFICER SS BLUE':'female_senior_ss_blue',
+  'CORPORAL SMART BLUE SS':'female_corporal_smart_blue_ss',
+  'CORPORAL TACTICAL BLUE SS':'female_corporal_tactical_blue_ss',
+  'CORPORAL POLO BLUE':'female_corporal_polo_blue',
+  'CORPORAL JACKET BLUE':'female_corporal_jacket_blue',
+  'LIEUTENANT SMART SS':'female_lt_smart_ss',
+  'LIEUTENANT POLO':'female_lt_polo',
+  'LIEUTENANT TACTICAL':'female_lt_tactical'
+});
+const femaleNameKey=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
+function femaleSectionTargets(heading){
+  if(heading==='CADET+SOLO CADET')return [['cadet','Cadet'],['solo-cadet','Solo Cadet']];
+  if(heading==='CADET')return [['cadet','Cadet']];
+  if(heading==='SOLO CADET')return [['solo-cadet','Solo Cadet']];
+  if(heading==='OFFICER')return [['officer','Officer']];
+  for(const [prefix,id] of [['SENIOR OFFICER ','senior-officer'],['CORPORAL ','corporal-sergeant'],['LIEUTENANT ','lieutenant'],['CAPTAIN ','captain'],['HIGH COMMAND ','high-command']]){
+    if(heading.startsWith(prefix))return [[id,titleCaseUniform(heading.slice(prefix.length))]];
   }
-  const rankNames={ 'CADET+SOLO CADET':['cadet','solo-cadet'], 'OFFICER':['officer'], 'SENIOR OFFICER':['senior-officer'], 'CORPORAL':['corporal-sergeant'], 'LIEUTENANT':['lieutenant'] };
-  const usedNames=new Map(),result=[];
-  for(const section of sections){
-    // Every outfit section contains valid female component numbers. (PHOTOS) is only a photo note.
-    let prefix='',rankIds=[],style='';
-    if(section.heading==='CADET+SOLO CADET'){rankIds=rankNames[section.heading];style='Cadet';}
-    else if(section.heading==='OFFICER'){rankIds=rankNames[section.heading];style='Officer';}
-    else if(section.heading.startsWith('SENIOR OFFICER ')){prefix='SENIOR OFFICER ';rankIds=rankNames['SENIOR OFFICER'];style=titleCaseUniform(section.heading.slice(prefix.length));}
-    else if(section.heading.startsWith('CORPORAL ')){prefix='CORPORAL ';rankIds=rankNames['CORPORAL'];style=titleCaseUniform(section.heading.slice(prefix.length));}
-    else if(section.heading.startsWith('LIEUTENANT ')){prefix='LIEUTENANT ';rankIds=rankNames['LIEUTENANT'];style=titleCaseUniform(section.heading.slice(prefix.length));}
-    else continue;
-    const missing=COMPONENTS.filter(c=>!section.values[c]);
-    if(missing.length)throw Error(`${section.heading}: missing component values for ${missing.join(', ')}.`);
-    for(const rankId of rankIds){
-      const name=rankId==='solo-cadet'?'Solo Cadet':style;
-      result.push({rankId,name,front:'',back:'',components:Object.fromEntries(COMPONENTS.map(c=>[c,section.values[c].slice()])),custom:[],notes:''});
+  return [];
+}
+function parseFemaleOutfitText(source){
+  const componentNames={'top':'Tops','tops':'Tops','undershirt':'Undershirt','arms':'Arms','gloves':'Gloves','decals':'Decals (Insignia)','decals (insignia)':'Decals (Insignia)','vests':'Vests','bags':'Bags','pants':'Pants','shoes':'Shoes','neckwear':'Neckwear'};
+  const sections=[];let current=null;
+  const lines=source.replace(/^\uFEFF/,'').replace(/\r/g,'').split('\n');
+  for(const [i,raw] of lines.entries()){
+    const line=raw.trim();if(!line)continue;
+    const field=line.match(/^([^:]+):\s*(.*)$/);
+    if(field){
+      const label=field[1].trim(),value=field[2].trim(),key=componentNames[label.toLowerCase()];
+      if(key){
+        if(!current)continue;
+        const pair=value.match(/^(\d{1,6})\s*-\s*(\d{1,6})$/);
+        if(!pair)current.errors.push(`line ${i+1}: invalid ${key} (expected two 0–999999 integers)`);
+        else if(Object.hasOwn(current.values,key))current.errors.push(`line ${i+1}: duplicate ${key}`);
+        else current.values[key]=[pair[1],pair[2]];
+        continue;
+      }
+      // Every non-component heading starts a new section, even if untagged or
+      // malformed. This prevents numbers from leaking into the preceding section.
+      const taggedLabel=/\s*\(PHOTOS\)$/.test(label),taggedValue=value==='(PHOTOS)';
+      const heading=label.replace(/\s*\([^)]*\)\s*$/,'').trim().replace(/\s*\+\s*/g,'+').replace(/\s+/g,' ').toUpperCase();
+      if(heading==='FEMALE OUTFITS'){current=null;continue;}
+      current={heading,hasPhotos:(taggedLabel&&!value)||taggedValue,values:{},errors:[],line:i+1};
+      sections.push(current);
+    }else if(line==='(PHOTOS)'&&current&&Object.keys(current.values).length===0&&!current.errors.length){
+      current.hasPhotos=true;
+    }else if(current){
+      current.errors.push(`line ${i+1}: unexpected text`);
     }
   }
-  if(!result.length)throw Error('No recognised outfit sections were found. Check that the file uses the supplied FEMALE OUTFITS format.');
-  const counts={};for(const x of result)counts[x.rankId]=(counts[x.rankId]||0)+1;
-  for(const [id,n] of Object.entries(counts)){const existing=state.ranks.find(r=>r.id===id)?.femaleUniforms?.length||0;if(existing+n>30)throw Error(`${rankMetaById(id)} would exceed the 30-style limit.`)}
-  return result;
+  const tagged=[],untagged=[],seen=new Map();
+  let ignored=0,duplicateCount=0;
+  for(const section of sections){
+    const targets=femaleSectionTargets(section.heading);
+    const missing=COMPONENTS.filter(c=>!Object.hasOwn(section.values,c));
+    const problems=[...section.errors,...(missing.length?[`missing ${missing.join(', ')}`]:[])];
+    if(!section.hasPhotos){
+      ignored++;
+      // Untagged values are never imported. Valid ones are used only to identify
+      // exact previous accidental entries for optional, separately confirmed cleanup.
+      if(!targets.length||problems.length)continue;
+    }else{
+      if(!targets.length)throw Error(`Line ${section.line}: unsupported tagged outfit "${section.heading}".`);
+      if(problems.length)throw Error(`${section.heading}: ${problems.join('; ')}.`);
+    }
+    const stem=section.hasPhotos?FEMALE_PHOTO_STEMS[section.heading]:'';
+    for(const [rankId,name] of targets){
+      const senior=RANKS.findIndex(r=>r[0]===rankId)>=3;
+      const components=Object.fromEntries(Object.keys(blankRef(senior).components).map(c=>[c,section.values[c].slice()]));
+      const item={rankId,name,front:stem?`images/${stem}_front.webp`:'',back:stem?`images/${stem}_back.webp`:'',components,custom:[],notes:''};
+      if(!section.hasPhotos){
+        // The supplied file repeats SMART BLUE LS for the black (texture 9)
+        // version. The existing accidentally imported entry is Smart Black LS.
+        if(section.heading==='CORPORAL SMART BLUE LS'&&components.Tops[1]==='9'&&components.Pants[1]==='3')item.name='Smart Black LS';
+        untagged.push(item);
+        continue;
+      }
+      const key=rankId+'|'+femaleNameKey(name),previous=seen.get(key);
+      if(previous){
+        if(JSON.stringify(previous.components)!==JSON.stringify(item.components)||previous.front!==item.front||previous.back!==item.back)throw Error(`Conflicting tagged sections for ${name}.`);
+        duplicateCount++;continue;
+      }
+      seen.set(key,item);tagged.push(item);
+    }
+  }
+  if(!tagged.length)throw Error('No valid sections marked with the exact (PHOTOS) tag were found. Nothing was imported.');
+  return {tagged,untagged,ignored,duplicateCount};
 }
 function rankMetaById(id){return RANKS.find(r=>r[0]===id)?.[1]||id}
-function showFemaleImportPreview(items){pendingFemaleImport=items;const counts={};for(const item of items)counts[item.rankId]=(counts[item.rankId]||0)+1;const summary=Object.entries(counts).map(([id,n])=>`<li><strong>${esc(rankMetaById(id))}</strong>: ${n} ${n===1?'outfit':'outfits'}</li>`).join('');openModal('Import female outfit numbers',`<p>Found <strong>${items.length} female outfit entries</strong>. All sections will be imported; (PHOTOS) is treated only as a note about photographs.</p><ul style="margin:14px 0 14px 20px;color:var(--muted)">${summary}</ul><p class="small muted">Photographs will be left empty for you to upload later. Existing photographs and notes will be preserved when an outfit with the same name already exists.</p>`,`<button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" data-action="apply-female-import">${icon('check')} Import all outfits</button>`)}
-async function applyFemaleImport(){if(!admin||!pendingFemaleImport||saveBusy)return;saveBusy=true;try{const next=clone(state);let added=0,updated=0;for(const item of pendingFemaleImport){const rank=next.ranks.find(r=>r.id===item.rankId);if(!rank)throw Error(`Rank ${item.rankId} is missing from the catalogue.`);const found=rank.femaleUniforms.find(u=>u.name.toLowerCase()===item.name.toLowerCase());if(found){found.components=clone(item.components);updated++;}else{rank.femaleUniforms.push(clone(item));added++;}}await persist(next);pendingFemaleImport=null;saveBusy=false;closeModal();render();toast(`Imported ${added} new outfits and updated ${updated} existing outfits.`)}catch(e){saveBusy=false;toast(e.message)}}
-function adminPanel(){if(publicOnly)return;if(!cloudReady){openModal('Administrator access',`<p>${esc(cloudStatus)}</p><p>Configure Supabase in config.js and retry the connection. Offline editing is disabled in V3.</p>`,`<button class="btn" data-action="close-modal">Close</button><button class="btn primary" data-action="refresh-cloud">Retry connection</button>`);return}if(!admin){openModal('Administrator access',`<p>Enter your private master password to manage the shared uniform catalogue. No email address is required.</p><form id="login-form"><div class="field"><label for="password">Master password</label><input id="password" type="password" maxlength="256" autocomplete="current-password" required autofocus></div><div id="login-error" class="error" role="alert"></div><button class="btn primary" type="submit">${icon('lock')} Sign in</button></form>`);return}openModal('Catalogue administration',`<p>Signed in with the master password. Changes are shared online immediately after saving.</p><div class="admin-options">${!cloudPublished?`<button class="admin-option" data-action="publish-initial">${icon('globe')}<span class="admin-option-text"><strong>Publish initial catalogue</strong><span>Save all bundled uniforms and photographs online.</span></span>${icon('chevron')}</button>`:''}${rankId?`<button class="admin-option" data-action="edit-uniform">${icon('edit')}<span class="admin-option-text"><strong>Edit current uniform</strong><span>Update ${activeGender} images, drawable and texture values.</span></span>${icon('chevron')}</button>`:''}${rankId?`<button class="admin-option" data-action="add-uniform">${icon('plus')}<span class="admin-option-text"><strong>Add ${activeGender} uniform style</strong><span>Create another style for this rank, such as Jacket.</span></span>${icon('chevron')}</button>`:''}<button class="admin-option" data-action="import-female-numbers">${icon('upload')}<span class="admin-option-text"><strong>Import female outfit numbers</strong><span>Read a formatted .txt file and add all drawable and texture values automatically.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="cleanup-female-imports">${icon('trash')}<span class="admin-option-text"><strong>Remove accidental female imports</strong><span>Keep only the original Cadet and Solo Cadet outfits.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="backup">${icon('download')}<span class="admin-option-text"><strong>Export catalogue backup</strong><span>JSON containing all images and component values.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="import">${icon('upload')}<span class="admin-option-text"><strong>Import catalogue backup</strong><span>Replace the shared catalogue with a saved JSON file.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="publish">${icon('globe')}<span class="admin-option-text"><strong>Export read-only website</strong><span>Standalone snapshot, without admin access.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="exit-edit">${icon('logout')}<span class="admin-option-text"><strong>Sign out</strong><span>End this administrator session.</span></span>${icon('chevron')}</button></div><input id="backup-input" class="file-input" type="file" accept="application/json,.json"><input id="female-numbers-input" class="file-input" type="file" accept=".txt,text/plain">`)}
+function sameFemaleComponents(a,b){
+  return Object.keys(b.components).every(k=>Array.isArray(a.components?.[k])&&a.components[k].length===2&&a.components[k].every((v,i)=>safeId(v)===b.components[k][i]));
+}
+function matchingFemaleUniform(list,item){
+  const exact=list.find(u=>femaleNameKey(u.name)===femaleNameKey(item.name));
+  if(exact)return exact;
+  // Previous importers used Standard for the single-style junior ranks. Treat
+  // this as an existing entry rather than creating a duplicate or changing it.
+  if(['cadet','solo-cadet','officer'].includes(item.rankId)&&list.length===1)return list[0];
+  return null;
+}
+function planFemaleImport(parsed,data,fillPhotos=true,cleanup=false){
+  const next=clone(data),rows=[],removable=[],protectedUntagged=[];
+  const taggedKeys=new Set(parsed.tagged.map(item=>item.rankId+'|'+femaleNameKey(item.name)));
+  for(const item of parsed.untagged){
+    if(['cadet','solo-cadet'].includes(item.rankId)||taggedKeys.has(item.rankId+'|'+femaleNameKey(item.name)))continue;
+    const list=next.ranks.find(r=>r.id===item.rankId)?.femaleUniforms;
+    if(!list)continue;
+    const matches=list.filter(u=>femaleNameKey(u.name)===femaleNameKey(item.name));
+    for(const u of matches){
+      const entry={rankId:item.rankId,name:u.name};
+      if(matches.length===1&&sameFemaleComponents(u,item)&&!u.front&&!u.back&&!u.notes&&!u.custom?.some(r=>r.item||r.drawable||r.texture)){
+        if(!removable.some(r=>r.rankId===entry.rankId&&r.name===entry.name))removable.push(entry);
+      }else if(!protectedUntagged.some(r=>r.rankId===entry.rankId&&r.name===entry.name))protectedUntagged.push(entry);
+    }
+  }
+  if(cleanup)for(const row of removable){
+    const rank=next.ranks.find(r=>r.id===row.rankId);
+    rank.femaleUniforms=rank.femaleUniforms.filter(u=>u.name!==row.name);
+  }
+  let added=0,filled=0,preserved=0;const newPhotoPaths=new Set();
+  for(const item of parsed.tagged){
+    const rank=next.ranks.find(r=>r.id===item.rankId);
+    if(!rank)throw Error(`Rank ${item.rankId} is missing from the catalogue.`);
+    const list=rank.femaleUniforms;
+    const found=matchingFemaleUniform(list,item);
+    let status,photoCount=0;
+    if(found){
+      const same=sameFemaleComponents(found,item);
+      if(same&&fillPhotos){
+        for(const side of ['front','back'])if(!found[side]&&item[side]){found[side]=item[side];newPhotoPaths.add(item[side]);photoCount++;}
+      }
+      if(photoCount){filled++;status=`Fill ${photoCount} missing photo${photoCount===1?'':'s'}; keep existing numbers`;}
+      else{preserved++;status=same?'Keep existing outfit unchanged':'Keep existing outfit unchanged (component numbers differ)';}
+      rows.push({rankId:item.rankId,name:found.name,status,front:found.front,back:found.back});
+    }else{
+      if(list.length>=30)throw Error(`${rankMetaById(item.rankId)} would exceed the 30-style limit.`);
+      const {rankId:ignored,...uniform}=clone(item);list.push(uniform);added++;for(const side of ['front','back'])if(item[side])newPhotoPaths.add(item[side]);
+      rows.push({rankId:item.rankId,name:item.name,status:'Add new outfit'+(item.front&&item.back?' with photos':' (no bundled photos)'),components:item.components,front:item.front,back:item.back});
+    }
+  }
+  return {next,rows,removable,protectedUntagged,newPhotoPaths:[...newPhotoPaths],added,filled,preserved,removed:cleanup?removable.length:0};
+}
+function showFemaleImportPreview(parsed){
+  pendingFemaleImport={parsed,version:cloudVersion,stateRef:state,fillPhotos:true,cleanup:false};
+  renderFemaleImportPreview();
+}
+function renderFemaleImportPreview(){
+  const pending=pendingFemaleImport;if(!pending)return;
+  const plan=planFemaleImport(pending.parsed,state,pending.fillPhotos,pending.cleanup);
+  const label=x=>`${rankMetaById(x.rankId)} — ${x.name}`;
+  const rows=plan.rows.map(x=>`<tr><td>${esc(label(x))}</td><td>${esc(x.status)}${x.components?`<details><summary>Component numbers</summary>${Object.entries(x.components).map(([k,v])=>`<div>${esc(k)}: ${esc(v.join(' - '))}</div>`).join('')}</details>`:''}</td><td>${x.front&&x.back?'2':x.front||x.back?'1':'0'}/2</td></tr>`).join('');
+  const cleanup=plan.removable.length?`<div class="field"><label><input type="checkbox" id="female-cleanup" ${pending.cleanup?'checked':''} style="width:auto"> Remove ${plan.removable.length} verified previous untagged imports</label><p>Only matching names and component values with empty notes, customisations and photo fields qualify. Cadet and Solo Cadet never qualify.</p><ul style="margin-left:20px;color:var(--muted)">${plan.removable.map(x=>`<li>${esc(label(x))}</li>`).join('')}</ul></div>`:'';
+  const protectedList=plan.protectedUntagged.length?`<p>These untagged existing entries have changes or ambiguous names and will not be removed: ${esc(plan.protectedUntagged.map(label).join('; '))}.</p>`:'';
+  const changed=plan.added+plan.filled+plan.removed;
+  const body=`<p><strong>${pending.parsed.tagged.length} tagged entries</strong> · ${pending.parsed.ignored} untagged sections ignored${pending.parsed.duplicateCount?' · '+pending.parsed.duplicateCount+' duplicate tagged entries skipped':''}. Existing component numbers, notes and non-empty photo fields will not be overwritten.</p>
+  <div class="field"><label><input type="checkbox" id="female-fill-photos" ${pending.fillPhotos?'checked':''} style="width:auto"> Fill empty photo fields for existing tagged outfits whose numbers match</label></div>
+  <div class="table-wrap"><table class="component-table"><thead><tr><th>Rank / outfit</th><th>Action</th><th>Photos</th></tr></thead><tbody>${rows}</tbody></table></div>
+  ${cleanup}${protectedList}<p style="margin-top:12px"><strong>${plan.added} new · ${plan.filled} photo-filled · ${plan.preserved} unchanged · ${plan.removed} removed</strong></p>`;
+  const actions=`<button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" data-action="apply-female-import" ${changed?'':'disabled'}>${icon('check')} Apply previewed changes</button>`;
+  openModal('Import female outfit numbers and photos',body,actions,true);
+}
+async function applyFemaleImport(){
+  if(!admin||!pendingFemaleImport||saveBusy)return;
+  const pending=pendingFemaleImport;
+  if(pending.stateRef!==state||pending.version!==cloudVersion){pendingFemaleImport=null;closeModal();toast('Catalogue changed. Reopen the importer and review a fresh preview.');return;}
+  saveBusy=true;
+  const btn=$('[data-action="apply-female-import"]');if(btn)btn.disabled=true;
+  for(const control of ['#female-fill-photos','#female-cleanup'])if($(control))$(control).disabled=true;
+  try{
+    const plan=planFemaleImport(pending.parsed,state,pending.fillPhotos,pending.cleanup);
+    if(!plan.added&&!plan.filled&&!plan.removed)throw Error('No changes to apply.');
+    if(plan.removed&&!confirm(`Remove the ${plan.removed} explicitly listed, unchanged accidental untagged outfits? Cadet and Solo Cadet are protected. This cannot be undone without a backup.`)){
+      saveBusy=false;renderFemaleImportPreview();return;
+    }
+    // Check deployed assets before recording their paths in the database.
+    await Promise.all(plan.newPhotoPaths.map(async path=>{const image=new Image();image.src=path;try{await image.decode()}catch{throw Error('Photo missing or unreadable: '+path+'. Deploy the supplied images folder before importing.')}if(!image.naturalWidth)throw Error('Photo could not be loaded: '+path);}));
+    await persist(plan.next);
+    pendingFemaleImport=null;saveBusy=false;closeModal();render();
+    toast(`Added ${plan.added}, filled photos on ${plan.filled}, preserved ${plan.preserved}, removed ${plan.removed}.`);
+  }catch(e){saveBusy=false;renderFemaleImportPreview();toast(e.message);}
+}
+function adminPanel(){if(publicOnly)return;if(!cloudReady){openModal('Administrator access',`<p>${esc(cloudStatus)}</p><p>Configure Supabase in config.js and retry the connection. Offline editing is disabled in V3.</p>`,`<button class="btn" data-action="close-modal">Close</button><button class="btn primary" data-action="refresh-cloud">Retry connection</button>`);return}if(!admin){openModal('Administrator access',`<p>Enter your private master password to manage the shared uniform catalogue. No email address is required.</p><form id="login-form"><div class="field"><label for="password">Master password</label><input id="password" type="password" maxlength="256" autocomplete="current-password" required autofocus></div><div id="login-error" class="error" role="alert"></div><button class="btn primary" type="submit">${icon('lock')} Sign in</button></form>`);return}openModal('Catalogue administration',`<p>Signed in with the master password. Changes are shared online immediately after saving.</p><div class="admin-options">${!cloudPublished?`<button class="admin-option" data-action="publish-initial">${icon('globe')}<span class="admin-option-text"><strong>Publish initial catalogue</strong><span>Save all bundled uniforms and photographs online.</span></span>${icon('chevron')}</button>`:''}${rankId?`<button class="admin-option" data-action="edit-uniform">${icon('edit')}<span class="admin-option-text"><strong>Edit current uniform</strong><span>Update ${activeGender} images, drawable and texture values.</span></span>${icon('chevron')}</button>`:''}${rankId?`<button class="admin-option" data-action="add-uniform">${icon('plus')}<span class="admin-option-text"><strong>Add ${activeGender} uniform style</strong><span>Create another style for this rank, such as Jacket.</span></span>${icon('chevron')}</button>`:''}<button class="admin-option" data-action="import-female-numbers">${icon('upload')}<span class="admin-option-text"><strong>Import female outfit numbers</strong><span>Import only exact (PHOTOS) sections, with bundled photo pairs and a review before saving.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="cleanup-female-imports">${icon('trash')}<span class="admin-option-text"><strong>Remove accidental female imports</strong><span>Legacy reset: remove every other female outfit. Prefer the targeted cleanup in the importer preview.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="backup">${icon('download')}<span class="admin-option-text"><strong>Export catalogue backup</strong><span>JSON containing all images and component values.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="import">${icon('upload')}<span class="admin-option-text"><strong>Import catalogue backup</strong><span>Replace the shared catalogue with a saved JSON file.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="publish">${icon('globe')}<span class="admin-option-text"><strong>Export read-only website</strong><span>Standalone snapshot, without admin access.</span></span>${icon('chevron')}</button><button class="admin-option" data-action="exit-edit">${icon('logout')}<span class="admin-option-text"><strong>Sign out</strong><span>End this administrator session.</span></span>${icon('chevron')}</button></div><input id="backup-input" class="file-input" type="file" accept="application/json,.json"><input id="female-numbers-input" class="file-input" type="file" accept=".txt,text/plain">`)}
 function editorInputs(ref){return `<table class="editor-table"><thead><tr><th>Component</th><th>Drawable</th><th>Texture</th></tr></thead><tbody>${Object.entries(ref.components).map(([c,v])=>`<tr><td>${esc(c)}</td>${v.map((n,j)=>`<td><input class="input" data-component="${esc(c)}" data-col="${j}" inputmode="numeric" pattern="[0-9]{0,6}" maxlength="6" aria-label="${esc(c)} ${j?'texture':'drawable'}" placeholder="—" value="${esc(n)}"></td>`).join('')}</tr>`).join('')}</tbody></table>`}
 function customRows(){return draft.custom.map((r,j)=>`<tr><td><input class="input" data-custom="${j}" data-field="item" maxlength="100" placeholder="Item name" aria-label="Customisation ${j+1} item" value="${esc(r.item)}"></td><td><input class="input" data-custom="${j}" data-field="drawable" inputmode="numeric" pattern="[0-9]{0,6}" maxlength="6" placeholder="—" aria-label="Customisation ${j+1} drawable" value="${esc(r.drawable)}"></td><td><input class="input" data-custom="${j}" data-field="texture" inputmode="numeric" pattern="[0-9]{0,6}" maxlength="6" placeholder="—" aria-label="Customisation ${j+1} texture" value="${esc(r.texture)}"></td><td class="delete-cell"><button type="button" data-remove-custom="${j}" aria-label="Remove customisation ${j+1}" title="Remove row">${icon('trash')}</button></td></tr>`).join('')}
 function uploadSlot(side){return `<div class="upload-card"><div class="image-caption"><span>${side}</span></div><div id="upload-preview-${side}">${picture(draft[side],side)}</div><div class="upload-actions"><button class="btn" type="button" data-upload="${side}">${icon('upload')} Upload</button><button class="btn icon-only" type="button" data-remove-image="${side}" aria-label="Remove ${side} image">${icon('trash')}</button></div><input class="file-input" id="file-${side}" data-image-file="${side}" type="file" accept="image/png,image/jpeg,image/webp"></div>`}
@@ -161,7 +312,7 @@ function publish(){const copy=document.documentElement.cloneNode(true);copy.quer
 async function copyText(s){try{await navigator.clipboard.writeText(s)}catch(e){let t=document.createElement('textarea');t.value=s;t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();let ok=document.execCommand('copy');t.remove();if(!ok)throw Error('Clipboard is unavailable.')}toast('Copied to clipboard.')}
 function uniformText(){let u=currentUniform();return `${activeGender==='female'?'Female':'Male'} ${rankMeta()[1]} — ${u.name}\n`+Object.entries(u.components).map(([k,v])=>`${k}: ${v[0]||'—'} / ${v[1]||'—'}`).join('\n')+(isSenior()?'\n\nOptional customisations:\n'+u.custom.filter(r=>r.item).map(r=>`${r.item}: ${r.drawable||'—'} / ${r.texture||'—'}`).join('\n'):'')+(u.notes?'\n\nNotes: '+u.notes:'')}
 document.addEventListener('submit',e=>{if(e.target.id==='login-form')login(e);if(e.target.id==='edit-form'){e.preventDefault();saveEdit()}});
-document.addEventListener('change',async e=>{let t=e.target;if(t.dataset.imageFile&&draft){let side=t.dataset.imageFile,activeDraft=draft,file=t.files[0];if(!file)return;let btn=$(`[data-upload="${side}"]`),save=$('#save-btn');btn.disabled=true;save.disabled=true;try{let data=await imageData(file);if(draft!==activeDraft)return;draft[side]=data;$(`#upload-preview-${side}`).innerHTML=picture(data,side);toast('Image ready. Save changes to apply.')}catch(x){toast(x.message)}finally{if(draft===activeDraft){btn.disabled=false;save.disabled=!!$('[data-upload]:disabled');t.value=''}}}if(t.id==='female-numbers-input'&&admin){let file=t.files[0];if(!file)return;try{if(file.size>1024*1024)throw Error('Text file is too large.');const items=parseFemaleOutfitText(await file.text());showFemaleImportPreview(items)}catch(x){toast(x.message)}finally{t.value=''}}if(t.id==='backup-input'&&admin){let file=t.files[0];if(!file)return;try{if(file.size>32*1024*1024)throw Error('Backup file is too large.');let next=normalise(JSON.parse(await file.text()));if(!confirm('Replace the entire current catalogue with this backup?'))return;await persist(next);closeModal();render();toast('Catalogue backup imported.')}catch(x){toast(x.message)}finally{t.value=''}}});
+document.addEventListener('change',async e=>{let t=e.target;if(pendingFemaleImport&&!saveBusy&&(t.id==='female-fill-photos'||t.id==='female-cleanup')){if(t.id==='female-fill-photos')pendingFemaleImport.fillPhotos=t.checked;else pendingFemaleImport.cleanup=t.checked;renderFemaleImportPreview();return;}if(t.dataset.imageFile&&draft){let side=t.dataset.imageFile,activeDraft=draft,file=t.files[0];if(!file)return;let btn=$(`[data-upload="${side}"]`),save=$('#save-btn');btn.disabled=true;save.disabled=true;try{let data=await imageData(file);if(draft!==activeDraft)return;draft[side]=data;$(`#upload-preview-${side}`).innerHTML=picture(data,side);toast('Image ready. Save changes to apply.')}catch(x){toast(x.message)}finally{if(draft===activeDraft){btn.disabled=false;save.disabled=!!$('[data-upload]:disabled');t.value=''}}}if(t.id==='female-numbers-input'&&admin){let file=t.files[0];if(!file)return;try{if(file.size>1024*1024)throw Error('Text file is too large.');const items=parseFemaleOutfitText(await file.text());showFemaleImportPreview(items)}catch(x){toast(x.message)}finally{t.value=''}}if(t.id==='backup-input'&&admin){let file=t.files[0];if(!file)return;try{if(file.size>32*1024*1024)throw Error('Backup file is too large.');let next=normalise(JSON.parse(await file.text()));if(!confirm('Replace the entire current catalogue with this backup?'))return;await persist(next);closeModal();render();toast('Catalogue backup imported.')}catch(x){toast(x.message)}finally{t.value=''}}});
 document.addEventListener('click',async e=>{let b=e.target.closest('button,[data-action]');if(!b)return;if(b.disabled)return;if(b.dataset.nav){navigate(b.dataset.nav,0,activeGender);return}if(b.dataset.gender){navigate(rankId||'home',uniformIndex,b.dataset.gender);return}if(b.dataset.uniform!==undefined){navigate(rankId,Number(b.dataset.uniform),activeGender);return}if(b.dataset.upload){$(`#file-${b.dataset.upload}`).click();return}if(b.dataset.removeImage&&draft){let side=b.dataset.removeImage;draft[side]='';$(`#upload-preview-${side}`).innerHTML=picture('',side);return}if(b.dataset.removeCustom!==undefined&&draft){readForm();draft.custom.splice(Number(b.dataset.removeCustom),1);$('#custom-rows').innerHTML=customRows();return}let a=b.dataset.action;switch(a){case 'menu':navOpen=true;$('#sidebar').classList.add('open');$('.mobile-overlay').classList.add('open');break;case 'close-menu':navOpen=false;$('#sidebar').classList.remove('open');$('.mobile-overlay').classList.remove('open');break;case 'browse':$('#rank-directory').scrollIntoView({behavior:'smooth',block:'start'});break;case 'prev-rank':case 'next-rank':{const vis=RANKS.filter(([x])=>!['captain','high-command'].includes(x));const i=vis.findIndex(r=>r[0]===rankId)+(a==='prev-rank'?-1:1);if(vis[i])navigate(vis[i][0],0,activeGender);break}case 'lightbox':openLightbox();break;case 'close-lightbox':$('#lightbox').close();break;case 'zoom':{let active=$('#lightbox').classList.toggle('zoomed');b.setAttribute('aria-pressed',String(active));break}case 'admin':adminPanel();break;case 'close-modal':closeModal();break;case 'refresh-cloud':await refreshCloud();break;case 'publish-initial':await publishInitial();break;case 'exit-edit':await exitEdit();break;case 'edit-uniform':editUniform();break;case 'add-uniform':addUniform();break;case 'add-custom':if(draft){readForm();if(draft.custom.length>=30){toast('Maximum 30 customisation rows.');break}draft.custom.push({item:'',drawable:'',texture:''});$('#custom-rows').innerHTML=customRows()}break;case 'save':await saveEdit();break;case 'import-female-numbers':$('#female-numbers-input').click();break;case 'cleanup-female-imports':await cleanupFemaleImports();break;case 'apply-female-import':await applyFemaleImport();break;case 'backup':download('LSPD-Catalogue-Backup.json',JSON.stringify(state,null,2),'application/json');toast('Catalogue backup exported.');break;case 'import':$('#backup-input').click();break;case 'publish':publish();break;case 'copy':try{await copyText(uniformText())}catch(x){toast(x.message)}break;case 'copy-link':try{await copyText(location.href)}catch(x){toast(x.message)}break;case 'print':window.print();break}});window.addEventListener('hashchange',route);
 async function init(){state=normalise(seed.data||blankData());if(publicOnly){cloudStatus='Read-only snapshot';route();return}try{await loadCloud()}catch(e){cloudReady=false;serverMode=false;cloudStatus='Cloud unavailable: '+e.message}route()}
 init().catch(e=>{$('#app').innerHTML='<div class="loading">The catalogue could not load. '+esc(e.message)+'</div>'});
